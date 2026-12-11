@@ -14,8 +14,9 @@ COPY packages/shared ./packages/shared
 COPY backend ./backend
 
 RUN npm run build:shared \
-    && npx --workspace=backend prisma generate --schema backend/prisma/schema.prisma \
-    && npm run build:backend
+    && cd backend \
+    && npx prisma generate \
+    && npx nest build
 
 FROM node:22-alpine AS runner
 
