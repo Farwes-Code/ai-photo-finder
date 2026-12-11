@@ -312,3 +312,14 @@ export function excludeFaceFromPerson(faceId: string): Promise<unknown> {
     body: JSON.stringify({ personId: null }),
   });
 }
+
+/** Admin only. Moves every face of the source group into the target group and deletes the source. */
+export function mergePeople(
+  sourcePersonId: string,
+  targetPersonId: string,
+): Promise<{ targetPersonId: string; movedFaces: number }> {
+  return apiRequest<{ targetPersonId: string; movedFaces: number }>(`/people/merge`, {
+    method: 'POST',
+    body: JSON.stringify({ sourcePersonId, targetPersonId }),
+  });
+}
