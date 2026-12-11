@@ -1,0 +1,9 @@
+{
+  "name": "@ai-photo-finder/workers",
+  "version": "0.1.0",
+  "private": true,
+  "description": "BullMQ background workers for AI photo processing and ZIP archive generation (Phase 3/4/7)",
+  "scripts": {
+    "build": "echo \"Workers will be implemented in Phase 3/4/7\""
+  }
+}
