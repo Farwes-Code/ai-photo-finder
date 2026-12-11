@@ -1,0 +1,214 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [vector, uuid_ossp(map: "uuid-ossp")]
+}
+
+enum UserRole {
+  ADMIN
+  USER
+}
+
+enum EventStatus {
+  DRAFT
+  ACTIVE
+  PROCESSING
+  ARCHIVED
+}
+
+enum ProcessingStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model User {
+  id               String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  name             String   @db.VarChar(255)
+  email            String   @unique @db.VarChar(255)
+  passwordHash     String   @map("password_hash") @db.Text
+  role             UserRole @default(USER)
+  refreshTokenHash String?  @map("refresh_token_hash") @db.Text
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  createdEvents Event[]       @relation("EventCreator")
+  eventAccess   EventAccess[]
+  auditLogs     AuditLog[]
+  downloadJobs  DownloadJob[]
+
+  @@map("users")
+}
+
+model Event {
+  id          String      @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  name        String      @db.VarChar(255)
+  description String?     @db.Text
+  eventDate   DateTime    @map("event_date") @db.Date
+  createdBy   String      @map("created_by") @db.Uuid
+  status      EventStatus @default(ACTIVE)
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  creator       User            @relation("EventCreator", fields: [createdBy], references: [id], onDelete: Restrict)
+  accessList    EventAccess[]
+  photos        Photo[]
+  people        Person[]
+  processingJobs ProcessingJob[]
+  downloadJobs  DownloadJob[]
+
+  @@index([createdBy])
+  @@index([eventDate])
+  @@index([status])
+  @@map("events")
+}
+
+model EventAccess {
+  id         String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  eventId    String   @map("event_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  accessRole String   @default("VISITOR") @map("access_role") @db.VarChar(50)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, userId])
+  @@index([userId])
+  @@map("event_access")
+}
+
+model AuditLog {
+  id        String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  action    String   @db.VarChar(100)
+  resource  String   @db.VarChar(100)
+  details   Json?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+model Photo {
+  id               String           @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  eventId          String           @map("event_id") @db.Uuid
+  fileName         String           @map("file_name") @db.VarChar(255)
+  storageKey       String           @map("storage_key") @db.Text
+  thumbnailKey     String           @map("thumbnail_key") @db.Text
+  checksum         String           @db.VarChar(64)
+  fileSize         BigInt           @map("file_size")
+  width            Int              @default(0)
+  height           Int              @default(0)
+  processingStatus ProcessingStatus @default(QUEUED) @map("processing_status")
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  faces DetectedFace[]
+
+  @@unique([eventId, checksum])
+  @@index([eventId])
+  @@index([processingStatus])
+  @@map("photos")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4-7: face detection, person grouping, processing jobs, ZIP downloads
+// ---------------------------------------------------------------------------
+
+// A person group inside one event. `centroid` is the mean embedding of the
+// person's faces and drives leader clustering. It is never returned to clients.
+model Person {
+  id                 String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  eventId            String   @map("event_id") @db.Uuid
+  displayName        String   @map("display_name") @db.VarChar(255)
+  representativeFaceId String? @map("representative_face_id") @db.Uuid
+  centroid           Unsupported("vector(128)")?
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  event              Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  faces              DetectedFace[] @relation("PersonFaces")
+  representativeFace DetectedFace?  @relation("RepresentativeFace", fields: [representativeFaceId], references: [id], onDelete: SetNull)
+
+  @@index([eventId])
+  @@map("people")
+}
+
+// One detected face. Embeddings are stored in a pgvector column and are never
+// selected by Prisma (Unsupported fields are excluded from client results).
+model DetectedFace {
+  id                  String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  photoId             String   @map("photo_id") @db.Uuid
+  personId            String?  @map("person_id") @db.Uuid
+  boundingBox         Json     @map("bounding_box")
+  embedding           Unsupported("vector(128)")
+  detectionConfidence Float    @map("detection_confidence")
+  assignmentSource    String?  @map("assignment_source") @db.VarChar(16)
+  matchDistance       Float?   @map("match_distance")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  photo              Photo    @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  person             Person?  @relation("PersonFaces", fields: [personId], references: [id], onDelete: SetNull)
+  representedPeople  Person[] @relation("RepresentativeFace")
+
+  @@index([photoId])
+  @@index([personId])
+  @@map("detected_faces")
+}
+
+// Event-level processing run (detection, clustering). Status values:
+// QUEUED | RUNNING | COMPLETED | PARTIAL | FAILED
+model ProcessingJob {
+  id             String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  eventId        String   @map("event_id") @db.Uuid
+  jobType        String   @map("job_type") @db.VarChar(32)
+  status         String   @db.VarChar(32)
+  totalItems     Int      @default(0) @map("total_items")
+  completedItems Int      @default(0) @map("completed_items")
+  failedItems    Int      @default(0) @map("failed_items")
+  errorMessage   String?  @map("error_message") @db.Text
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId])
+  @@index([status])
+  @@map("processing_jobs")
+}
+
+// ZIP archive of selected original photos. Status values:
+// QUEUED | RUNNING | COMPLETED | FAILED | EXPIRED | DELETED
+model DownloadJob {
+  id              String    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId          String    @map("user_id") @db.Uuid
+  eventId         String    @map("event_id") @db.Uuid
+  status          String    @db.VarChar(32)
+  zipStorageKey   String?   @map("zip_storage_key") @db.Text
+  selectedPhotoIds Json?    @map("selected_photo_ids")
+  totalPhotos     Int       @map("total_photos")
+  processedPhotos Int       @default(0) @map("processed_photos")
+  fileSize        BigInt?   @map("file_size")
+  errorMessage    String?   @map("error_message") @db.Text
+  expiresAt       DateTime? @map("expires_at") @db.Timestamptz(6)
+  completedAt     DateTime? @map("completed_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([eventId])
+  @@index([status, expiresAt])
+  @@map("download_jobs")
+}
+
