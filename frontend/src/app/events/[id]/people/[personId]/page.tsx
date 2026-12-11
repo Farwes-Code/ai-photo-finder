@@ -3,16 +3,19 @@
 import { use, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CheckSquare, Download, Square, Image as ImageIcon, X } from 'lucide-react';
+import { ArrowLeft, CheckSquare, Download, Square, Image as ImageIcon, UserX, X } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import {
   createZip,
+  excludeFaceFromPerson,
   getPerson,
+  getPersonFaces,
   getPersonPhotoIds,
   getPersonPhotos,
   getPhotoThumbnailUrl,
   getFaceCropUrl,
 } from '@/lib/api';
+import { useAuthStore } from '@/lib/auth-store';
 import { useSelectionStore } from '@/lib/selection-store';
 
 const PAGE_SIZE = 24;
@@ -25,6 +28,7 @@ export default function PersonPhotosPage({
 }) {
   const { id: eventId, personId } = use(params);
   const queryClient = useQueryClient();
+  const isAdmin = useAuthStore((state) => state.user?.role === 'ADMIN');
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState<'createdAt' | 'fileName'>('createdAt');
   const [order, setOrder] = useState<'asc' | 'desc'>('desc');
@@ -40,6 +44,11 @@ export default function PersonPhotosPage({
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['person-photos', personId, page, sort, order],
     queryFn: () => getPersonPhotos(personId, page, PAGE_SIZE, sort, order),
+  });
+  const { data: facesData } = useQuery({
+    queryKey: ['person-faces', personId],
+    queryFn: () => getPersonFaces(personId),
+    enabled: isAdmin,
   });
 
   const pageIds = data?.items.map((p) => p.id) ?? [];
@@ -60,6 +69,30 @@ export default function PersonPhotosPage({
     onSuccess: (job) => {
       queryClient.invalidateQueries({ queryKey: ['downloads'] });
       setFeedback(`ZIP queued (${job.totalPhotos} photos). Track it on the Downloads page.`);
+    },
+    onError: (err: Error) => setFeedback(err.message),
+  });
+
+  // Removes this person from a photo by marking each of their faces in it as "not this person".
+  const excludeMutation = useMutation({
+    mutationFn: async (photoId: string) => {
+      const faceIds = (facesData?.faces ?? []).filter((f) => f.photoId === photoId).map((f) => f.faceId);
+      for (const faceId of faceIds) {
+        await excludeFaceFromPerson(faceId);
+      }
+      return { photoId, count: faceIds.length };
+    },
+    onSuccess: ({ photoId, count }) => {
+      deselectMany([photoId]);
+      setFeedback(
+        count > 0
+          ? `Removed this person from the photo (${count} face). It will not be grouped automatically again.`
+          : 'No face of this person found in that photo.',
+      );
+      queryClient.invalidateQueries({ queryKey: ['person-photos', personId] });
+      queryClient.invalidateQueries({ queryKey: ['person-faces', personId] });
+      queryClient.invalidateQueries({ queryKey: ['person', personId] });
+      queryClient.invalidateQueries({ queryKey: ['event-people', eventId] });
     },
     onError: (err: Error) => setFeedback(err.message),
   });
@@ -154,28 +187,49 @@ export default function PersonPhotosPage({
             <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
               {data.items.map((photo) => {
                 const isSelected = selected.has(photo.id);
+                const canExclude = isAdmin && (facesData?.faces ?? []).some((f) => f.photoId === photo.id);
                 return (
-                  <button
+                  <div
                     key={photo.id}
-                    type="button"
-                    onClick={() => toggle(photo.id)}
-                    aria-pressed={isSelected}
-                    className={`group relative overflow-hidden rounded-lg border-2 bg-slate-100 text-left transition ${
+                    className={`group relative overflow-hidden rounded-lg border-2 bg-slate-100 ${
                       isSelected ? 'border-indigo-600' : 'border-transparent'
                     }`}
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={getPhotoThumbnailUrl(photo.id)}
-                      alt={photo.fileName}
-                      loading="lazy"
-                      className="aspect-square w-full object-cover"
-                    />
-                    <span className="absolute left-2 top-2 rounded bg-white/90 p-1 text-slate-700 shadow">
-                      {isSelected ? <CheckSquare className="h-4 w-4 text-indigo-600" /> : <Square className="h-4 w-4" />}
-                    </span>
-                    <span className="block truncate bg-white px-2 py-1.5 text-xs text-slate-700">{photo.fileName}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => toggle(photo.id)}
+                      aria-pressed={isSelected}
+                      className="relative block w-full text-left"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={getPhotoThumbnailUrl(photo.id)}
+                        alt={photo.fileName}
+                        loading="lazy"
+                        className="aspect-square w-full object-cover"
+                      />
+                      <span className="absolute left-2 top-2 rounded bg-white/90 p-1 text-slate-700 shadow">
+                        {isSelected ? <CheckSquare className="h-4 w-4 text-indigo-600" /> : <Square className="h-4 w-4" />}
+                      </span>
+                      <span className="block truncate bg-white px-2 py-1.5 text-xs text-slate-700">{photo.fileName}</span>
+                    </button>
+
+                    {canExclude && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm('Remove this person from this photo?')) {
+                            excludeMutation.mutate(photo.id);
+                          }
+                        }}
+                        disabled={excludeMutation.isPending}
+                        title="Not this person"
+                        className="absolute right-2 top-2 rounded bg-white/90 p-1 text-rose-600 shadow hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        <UserX className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>

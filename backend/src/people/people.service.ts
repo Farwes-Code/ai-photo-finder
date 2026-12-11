@@ -191,6 +191,27 @@ export class PeopleService {
 
   // ----------------------------------------------------------------- helpers
 
+  /**
+   * Face ids of one person with their photo ids. Used by the UI to exclude a
+   * photo from a person (PATCH /faces/:id/person with personId null).
+   */
+  async listPersonFaces(
+    personId: string,
+    user: UserDto,
+  ): Promise<{ personId: string; faces: Array<{ faceId: string; photoId: string }> }> {
+    await this.requirePerson(personId, user);
+    const faces = await this.prisma.detectedFace.findMany({
+      where: { personId },
+      select: { id: true, photoId: true },
+      orderBy: { detectionConfidence: 'desc' },
+      take: 10_000,
+    });
+    return {
+      personId,
+      faces: faces.map((face) => ({ faceId: face.id, photoId: face.photoId })),
+    };
+  }
+
   private async requirePerson(personId: string, user: UserDto): Promise<{ eventId: string }> {
     const row = await this.loadPersonRow(personId);
     await this.eventsService.findOne(row.event_id, user);

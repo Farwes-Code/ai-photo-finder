@@ -295,3 +295,20 @@ export function deleteDownload(id: string): Promise<{ message: string }> {
 export function getDownloadFileUrl(id: string): string {
   return `${API_BASE_URL}/downloads/${id}/file`;
 }
+
+export interface PersonFacesResponse {
+  personId: string;
+  faces: { faceId: string; photoId: string }[];
+}
+
+export function getPersonFaces(personId: string): Promise<PersonFacesResponse> {
+  return apiRequest<PersonFacesResponse>(`/people/${personId}/faces`, { cache: 'no-store' });
+}
+
+/** Admin only. Marks the face as "not this person"; it stays out of automatic grouping. */
+export function excludeFaceFromPerson(faceId: string): Promise<unknown> {
+  return apiRequest<unknown>(`/faces/${faceId}/person`, {
+    method: 'PATCH',
+    body: JSON.stringify({ personId: null }),
+  });
+}

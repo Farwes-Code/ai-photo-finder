@@ -80,6 +80,15 @@ export class PeopleController {
     return this.peopleService.listPersonPhotos(personId, user, { page, limit, sort, order });
   }
 
+  @Get('people/:id/faces')
+  @ApiOperation({ summary: 'Face ids of this person with their photo ids' })
+  listPersonFaces(
+    @Param('id', new ParseUUIDPipe()) personId: string,
+    @CurrentUser() user: UserDto,
+  ) {
+    return this.peopleService.listPersonFaces(personId, user);
+  }
+
   @Get('people/:id/photo-ids')
   @ApiOperation({ summary: 'All photo ids for this person, used by Select All' })
   listPersonPhotoIds(
