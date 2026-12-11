@@ -1,0 +1,157 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: ai-photo-finder-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aiphoto}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aiphoto_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-ai_photo_finder}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aiphoto} -d ${POSTGRES_DB:-ai_photo_finder}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - app_network
+
+  redis:
+    image: redis:7-alpine
+    container_name: ai-photo-finder-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - app_network
+
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: ai-photo-finder-ai
+    restart: unless-stopped
+    environment:
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev_internal_api_key_please_change_in_production}
+      LOG_LEVEL: info
+      YUNET_SHA256: ${YUNET_SHA256:-}
+      SFACE_SHA256: ${SFACE_SHA256:-}
+    volumes:
+      # Run `python scripts/download_models.py` on the host first (see README).
+      - ./ai-service/models:/app/models:ro
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal_network
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: ai-photo-finder-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      BACKEND_PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-aiphoto}:${POSTGRES_PASSWORD:-aiphoto_dev_password}@postgres:5432/${POSTGRES_DB:-ai_photo_finder}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      AI_SERVICE_URL: http://ai-service:8000
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev_internal_api_key_please_change_in_production}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
+      LOCAL_STORAGE_PATH: /app/storage
+      MATCH_AUTO_MAX_DISTANCE: ${MATCH_AUTO_MAX_DISTANCE:-0.45}
+      MATCH_REVIEW_MAX_DISTANCE: ${MATCH_REVIEW_MAX_DISTANCE:-0.60}
+      DOWNLOAD_TTL_HOURS: ${DOWNLOAD_TTL_HOURS:-24}
+    volumes:
+      - app_storage:/app/storage
+    ports:
+      - "${BACKEND_PORT:-4000}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
+    networks:
+      - app_network
+      - internal_network
+
+  backend-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["node", "backend/dist/worker.js"]
+    container_name: ai-photo-finder-worker
+    restart: unless-stopped
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-aiphoto}:${POSTGRES_PASSWORD:-aiphoto_dev_password}@postgres:5432/${POSTGRES_DB:-ai_photo_finder}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      AI_SERVICE_URL: http://ai-service:8000
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev_internal_api_key_please_change_in_production}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
+      LOCAL_STORAGE_PATH: /app/storage
+      AI_WORKER_CONCURRENCY: ${AI_WORKER_CONCURRENCY:-2}
+      ZIP_WORKER_CONCURRENCY: ${ZIP_WORKER_CONCURRENCY:-2}
+      MATCH_AUTO_MAX_DISTANCE: ${MATCH_AUTO_MAX_DISTANCE:-0.45}
+      MATCH_REVIEW_MAX_DISTANCE: ${MATCH_REVIEW_MAX_DISTANCE:-0.60}
+      DOWNLOAD_TTL_HOURS: ${DOWNLOAD_TTL_HOURS:-24}
+    volumes:
+      - app_storage:/app/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
+    networks:
+      - app_network
+      - internal_network
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: ai-photo-finder-frontend
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api/v1}
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - app_network
+
+volumes:
+  postgres_data:
+  redis_data:
+  app_storage:
+
+networks:
+  app_network:
+    driver: bridge
+  internal_network:
+    driver: bridge
+    internal: true

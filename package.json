@@ -1,0 +1,24 @@
+{
+  "name": "ai-photo-finder",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI-powered Photo Filtering and Face Recognition Web Application",
+  "workspaces": [
+    "packages/*",
+    "backend",
+    "frontend",
+    "workers"
+  ],
+  "scripts": {
+    "dev:backend": "npm --workspace=backend run start:dev",
+    "dev:frontend": "npm --workspace=frontend run dev",
+    "build:shared": "npm --workspace=packages/shared run build",
+    "build:backend": "npm --workspace=backend run build",
+    "build:frontend": "npm --workspace=frontend run build",
+    "test:backend": "npm --workspace=backend run test"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  }
+}
